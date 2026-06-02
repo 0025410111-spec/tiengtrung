@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Luyện nói tiếng Trung - Pinyin check</title>
+  <style>
+    body { font-family: system-ui, Arial; max-width:900px; margin:24px auto; padding:0 16px; color:#222; }
+    h1 { font-size:1.4rem; margin-bottom:8px; }
+    .phrase { border:1px solid #e0e0e0; padding:12px; margin-bottom:12px; border-radius:8px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+    .left { flex:1; }
+    .han { font-size:1.4rem; }
+    .pinyin-target { color:#555; margin-top:6px; }
+    .controls { display:flex; gap:8px; align-items:center; }
+    button { padding:8px 12px; border-radius:6px; border:1px solid #ccc; background:#fff; cursor:pointer; }
+    button.primary { background:#0b79ff; color:#fff; border-color:#0b79ff; }
+    .result { margin-top:8px; }
+    .syllable { display:inline-block; padding:4px 6px; margin:2px; border-radius:6px; }
+    .ok { background:#e6ffed; color:#0a7a3a; border:1px solid #b7f0c9; }
+    .bad { background:#ffecec; color:#a12a2a; border:1px solid #f0b7b7; }
+    .neutral { background:#f5f5f5; color:#333; border:1px solid #e0e0e0; }
+    .score { font-weight:700; margin-left:8px; }
+    .note { color:#666; font-size:0.9rem; margin-top:6px; }
+  </style>
+  <!-- pinyin-pro từ CDN -->
+  <script src="https://unpkg.com/pinyin-pro/dist/pinyin-pro.umd.js"></script>
+</head>
+<body>
+  <h1>Luyện nói tiếng Trung — kiểm tra Pinyin</h1>
+  <p class="note">Chọn câu, nhấn <strong>Ghi</strong>, đọc to câu bằng tiếng Trung. App sẽ so sánh pinyin nhận diện với pinyin mục tiêu.</p>
+
+  <div id="phrases"></div>
+
+  <template id="phrase-template">
+    <div class="phrase">
+      <div class="left">
+        <div class="han"></div>
+        <div class="pinyin-target"></div>
+        <div class="result"></div>
+      </div>
+      <div class="controls">
+        <button class="play-sample">Phát mẫu</button>
+        <button class="record primary">Ghi</button>
+      </div>
+    </div>
+  </template>
+
+  <script>
+    // ====== Dữ liệu mẫu: Hán tự + pinyin mục tiêu (không dấu thanh hoặc có dấu) ======
+    const PHRASES = [
+      { han: "你好", pinyin: "nǐ hǎo" },
+      { han: "谢谢", pinyin: "xiè xie" },
+      { han: "我喜欢学习中文", pinyin: "wǒ xǐhuan xuéxí zhōngwén" },
+      { han: "请问厕所在哪里", pinyin: "qǐngwèn cèsuǒ zài nǎlǐ" },
+      { han: "你会说英语吗", pinyin: "nǐ huì shuō yīngyǔ ma" }
+    ];
+
+    // ====== Helpers: chuẩn hóa pinyin ======
+    const { pinyin } = window['pinyin-pro']; // pinyin-pro UMD export
+
+    // Loại bỏ dấu thanh và chuẩn hóa khoảng trắng, chữ thường
+    function normalizePinyin(s) {
+      if (!s) return "";
+      // chuyển Hán -> pinyin nếu input là Hán
+      // nhưng nếu đã là pinyin, pinyin-pro sẽ trả về input unchanged nếu không phải Hán
+      // dùng pinyin-pro để chuẩn hóa (noTone để bỏ dấu)
+      try {
+        // nếu chuỗi chứa chữ Hán, chuyển sang pinyin
+        const hasHan = /[\u4e00-\u9fff]/.test(s);
+        let py = hasHan ? pinyin(s, { toneType: 'mark', type: 'array' }).join(' ') : s;
+        // chuyển sang no tone
+        py = pinyin(py, { toneType: 'none', type: 'string' });
+        // chuẩn hóa khoảng trắng
+        py = py.replace(/\s+/g, ' ').trim().toLowerCase();
+        return py;
+      } catch (e) {
+        return s.replace(/\s+/g,' ').trim().toLowerCase();
+      }
+    }
+
+    // Tách thành mảng âm tiết
+    function splitSyllables(py) {
+      if (!py) return [];
+      return py.split(' ').filter(Boolean);
+    }
+
+    // ====== Tạo UI ======
+    const container = document.getElementById('phrases');
+    const tpl = document.getElementById('phrase-template');
+
+    PHRASES.forEach((item, idx) => {
+      const node = tpl.content.cloneNode(true);
+      const root = node.querySelector('.phrase');
+      const hanEl = root.querySelector('.han');
+      const pinyinTargetEl = root.querySelector('.pinyin-target');
+      const resultEl = root.querySelector('.result');
+      const recordBtn = root.querySelector('.record');
+      const playBtn = root.querySelector('.play-sample');
+
+      hanEl.textContent = item.han;
+      pinyinTargetEl.textContent = "Pinyin mục tiêu: " + item.pinyin;
+
+      // record logic
+      let recognizing = false;
+      let recognition = null;
+      if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+        const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        recognition = new Rec();
+        recognition.lang = 'zh-CN';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+      } else {
+        recordBtn.disabled = true;
+        recordBtn.textContent = "Trình duyệt không hỗ trợ";
+      }
+
+      // Play sample (SpeechSynthesis)
+      playBtn.addEventListener('click', () => {
+        if (!('speechSynthesis' in window)) return alert('Trình duyệt không hỗ trợ phát âm.');
+        const utter = new SpeechSynthesisUtterance(item.han);
+        utter.lang = 'zh-CN';
+        // chọn giọng nếu có
+        const voices = speechSynthesis.getVoices();
+        // cố gắng chọn giọng zh
+        const zh = voices.find(v => v.lang.startsWith('zh'));
+        if (zh) utter.voice = zh;
+        speechSynthesis.cancel();
+        speechSynthesis.speak(utter);
+      });
+
+      recordBtn.addEventListener('click', () => {
+        if (!recognition) return;
+        if (!recognizing) {
+          // bắt đầu
+          resultEl.innerHTML = '<span class="neutral">Đang nghe...</span>';
+          recognition.start();
+          recognizing = true;
+          recordBtn.textContent = 'Dừng';
+        } else {
+          recognition.stop();
+          recognizing = false;
+          recordBtn.textContent = 'Ghi';
+        }
+      });
+
+      if (recognition) {
+        recognition.onresult = (ev) => {
+          const transcript = ev.results[0][0].transcript;
+          // chuyển transcript (có thể là chữ Hán hoặc pinyin) sang pinyin chuẩn
+          const recognizedPinyin = normalizePinyin(transcript);
+          const targetPinyin = normalizePinyin(item.pinyin);
+          // tách âm tiết
+          const recSyll = splitSyllables(recognizedPinyin);
+          const tgtSyll = splitSyllables(targetPinyin);
+
+          // so sánh từng âm tiết theo vị trí; nếu độ dài khác, vẫn so sánh phần tương ứng
+          const maxLen = Math.max(recSyll.length, tgtSyll.length);
+          resultEl.innerHTML = '';
+          let correctCount = 0;
+          for (let i=0;i<maxLen;i++){
+            const r = recSyll[i] || '';
+            const t = tgtSyll[i] || '';
+            const span = document.createElement('span');
+            span.className = 'syllable neutral';
+            if (!t) {
+              span.className = 'syllable bad';
+              span.textContent = r || '(không)';
+            } else if (r === t) {
+              span.className = 'syllable ok';
+              span.textContent = t;
+              correctCount++;
+            } else {
+              // nếu khác, hiển thị "nhận diện / mục tiêu"
+              span.className = 'syllable bad';
+              span.textContent = (r ? r + ' / ' : '(không) / ') + t;
+            }
+            resultEl.appendChild(span);
+          }
+
+          // điểm
+          const score = Math.round((correctCount / tgtSyll.length) * 100);
+          const scoreEl = document.createElement('div');
+          scoreEl.className = 'score';
+          scoreEl.textContent = ` Điểm: ${isNaN(score) ? 0 : score}% (${correctCount}/${tgtSyll.length})`;
+          resultEl.appendChild(scoreEl);
+
+          // hiển thị transcript gốc để người dùng biết
+          const raw = document.createElement('div');
+          raw.style.marginTop = '8px';
+          raw.style.color = '#444';
+          raw.textContent = 'Nhận diện: ' + transcript + ' → pinyin: ' + recognizedPinyin;
+          resultEl.appendChild(raw);
+        };
+
+        recognition.onerror = (ev) => {
+          resultEl.innerHTML = '<span class="bad">Lỗi nhận diện: ' + ev.error + '</span>';
+        };
+
+        recognition.onend = () => {
+          recognizing = false;
+          recordBtn.textContent = 'Ghi';
+        };
+      }
+
+      container.appendChild(node);
+    });
+
+    // ====== Ghi chú cho người dùng ======
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.innerHTML = '<strong>Ghi chú:</strong> Web Speech API có thể nhận diện thành chữ Hán hoặc pinyin tùy trình duyệt. Ứng dụng chuẩn hóa pinyin để so sánh. Nếu muốn so sánh cả dấu thanh, chỉnh phần normalizePinyin để giữ dấu.';
+    container.appendChild(note);
+  </script>
+</body>
+</html>
